@@ -1,51 +1,40 @@
-name: Windows installer
-
+name: Deliver verified Windows installer
 on:
   push:
-  workflow_dispatch:
-
+    branches:
+      - codex/deliver-windows-1.2.0
 permissions:
-  contents: read
-
+  actions: read
+  contents: write
 jobs:
-  windows-x64:
-    runs-on: windows-2025
-    timeout-minutes: 25
+  deliver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - name: Install NSIS
-        shell: pwsh
-        run: |
-          choco install nsis --version=3.13.0 --yes --no-progress
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $candidates = @(
-            (Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'),
-            (Join-Path $env:ProgramFiles 'NSIS\makensis.exe')
-          )
-          $makensis = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
-          if (-not $makensis) { throw 'NSIS installation did not supply makensis.exe.' }
-          & $makensis /VERSION
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          "MAKENSIS_PATH=$makensis" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-      - name: Install project dependencies
-        run: npm ci --ignore-scripts
-      - name: Check animation timing and proportions
-        run: node --test test/playback.test.cjs
-      - name: Build installer with public artwork
-        shell: pwsh
-        run: |
-          if (Test-Path -LiteralPath 'private-assets') { throw 'The public checkout contains private assets.' }
-          npm run build:win
-      - name: Verify Windows upgrade, shortcuts, animation, and normal quit
-        run: npm run smoke:win -- --upgrade-from-1.1.1
-      - uses: actions/upload-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
           name: desktop-pet-player-windows-x64
-          path: |
-            dist/windows/public/DesktopPetPlayer-Setup-*-x64.exe
-            dist/windows/public/DesktopPetPlayer-Setup-*-x64.exe.sha256
-            dist/windows/public/smoke-results.json
-          if-no-files-found: error
+          run-id: '49008861397'
+          github-token: ${{ github.token }}
+          path: validated-out
+      - name: Check evidence and attach verified binaries to the draft release
+        working-directory: validated-out
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: BitCrowder/desktop-pet-player
+        run: |
+          set -euo pipefail
+          sha256sum -c DesktopPetPlayer-Setup-1.2.0-x64.exe.sha256
+          release_hash=$(cut -d' ' -f1 DesktopPetPlayer-Setup-1.2.0-x64.exe.sha256)
+          jq -e --arg sha "$release_hash" '
+            .sha256 == $sha and
+            .upgradedFrom == "1.1.1" and
+            .existingSettingsAndPackPreserved and
+            .desktopAndStartMenuShortcutsVerified and
+            .appProcessExitedNormally and
+            .bundledEditionActivationTestedWithPublicFixture and
+            .bundledUpgrade.ok
+          ' smoke-results.json
+          gh release view v1.2.0 --json isDraft,targetCommitish --jq '.isDraft and .targetCommitish == "2d9ea1d9492166f54976691593f5087e6734caff"' | grep -Fx true
+          gh release upload v1.2.0 DesktopPetPlayer-Setup-1.2.0-x64.exe DesktopPetPlayer-Setup-1.2.0-x64.exe.sha256
