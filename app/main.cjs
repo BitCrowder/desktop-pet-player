@@ -1,14 +1,13 @@
 const { app, BrowserWindow, Menu, Tray, screen, ipcMain, dialog, nativeImage, session } = require('electron');
 const fs = require('node:fs/promises');
 const { appendFileSync } = require('node:fs');
-const { createHash } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
 const path = require('node:path');
-const { readPack, actions: packActions } = require('./packs.cjs');
+const { readPack } = require('./packs.cjs');
 const { planPlayback } = require('./playback.js');
 
 const bundled = app.isPackaged ? path.join(process.resourcesPath, 'pet-pack') :
-  path.join(__dirname, '..', process.env.PET_LOCAL_ART === '1' ? 'private-assets/pet-pack' : 'demo-pack');
+  path.join(__dirname, '..', process.env.PET_LOCAL_ART === '1' ? 'private-assets/pet-pack-v1.1' : 'demo-pack');
 const smokePath = process.env.DESKTOP_PET_SMOKE_FILE ||
   process.argv.find(arg => arg.startsWith('--smoke-file='))?.slice('--smoke-file='.length);
 function trace(phase) {
@@ -17,6 +16,7 @@ function trace(phase) {
 trace('main script');
 const localBrand = path.basename(process.execPath, path.extname(process.execPath)) === 'MomongaDesktopPet' ||
   (!app.isPackaged && process.env.PET_LOCAL_ART === '1');
+const momongaEdition = app.isPackaged && require('../package.json').bundledPetPack === 'momonga';
 const appFolder = localBrand ? 'MomongaDesktopPet' : 'DesktopPetPlayer';
 const smokeProfile = process.argv.find(arg => arg.startsWith('--smoke-profile='))?.slice('--smoke-profile='.length);
 const profile = smokePath ?
@@ -36,6 +36,8 @@ const actions = {
   'tantrum-roll': '耍赖打滚',
   'sneaky-peek': '探头偷看',
   'tiny-steps': '散步',
+  'tail-wait': '抱尾巴等你',
+  'nose-cross-step': '捂鼻跨步',
 };
 const sizes = [128, 176, 224];
 const defaults = { size: 176, top: true, roam: true };
@@ -290,7 +292,7 @@ function showPet() {
 function menuItems() {
   return [
     { label: win.isVisible() ? '隐藏桌宠' : '显示桌宠', click: () => win.isVisible() ? win.hide() : showPet() },
-    { label: '播放动作', submenu: Object.entries(actions).map(([id, label]) =>
+    { label: '播放动作', submenu: Object.entries(actions).filter(([id]) => activePack?.animations[id]).map(([id, label]) =>
       ({ label, click: () => { activity(); showPet(); play(id); } })) },
     { type: 'separator' },
     { label: '总在最前', type: 'checkbox', checked: settings.top, click: item => {
@@ -316,7 +318,10 @@ function menuItems() {
     })) },
     { label: '复位到屏幕右下角', click: () => { motion = null; play('idle'); placeDefault(); remember(); showPet(); } },
     { label: '导入角色包…', click: () => { void importPack(); } },
-    { label: '恢复内置角色', enabled: Boolean(settings.customPack), click: () => { void restorePack(); } },
+    { label: '恢复内置角色', enabled: Boolean(settings.customPack), click: () => { void selectInstalledPack(); } },
+    ...(isStoredPack(settings.previousCustomPack) && settings.previousCustomPack !== settings.customPack ? [
+      { label: '切回升级前的角色', click: () => { void selectInstalledPack(settings.previousCustomPack); } },
+    ] : []),
     { type: 'separator' },
     { label: '退出', click: () => app.quit() },
   ];
@@ -355,43 +360,25 @@ async function storePack(candidate) {
   return path.basename(folder);
 }
 
-function packFingerprint(pack) {
-  const hash = createHash('sha256');
-  for (const id of packActions) {
-    const bytes = Buffer.from(pack.animations[id].source.split(',')[1], 'base64');
-    hash.update(id + ':');
-    hash.update(createHash('sha256').update(bytes).digest('hex'));
-    hash.update('\n');
-  }
-  return hash.digest('hex');
+function isStoredPack(folder) {
+  return typeof folder === 'string' && /^pack-[A-Za-z0-9]+$/.test(folder);
 }
 
-async function loadCustomPack() {
-  const original = await readPack(path.join(profile, settings.customPack));
-  const upgradeDir = path.join(process.resourcesPath, 'pet-upgrade');
-  let upgraded;
+async function activateBundledMomonga() {
+  const candidate = await readPack(bundled);
+  await sendPack(candidate);
+  const original = settings;
+  const next = { ...settings, bundledMomongaActivated: true };
+  if (isStoredPack(next.customPack)) next.previousCustomPack = next.customPack;
+  delete next.customPack;
+  settings = next;
   try {
-    const { from } = JSON.parse(await fs.readFile(path.join(upgradeDir, 'upgrade.json'), 'utf8'));
-    if (from === packFingerprint(original)) {
-      const candidate = await readPack(upgradeDir);
-      const folder = await storePack(candidate);
-      await sendPack(candidate);
-      const previous = settings.customPack;
-      settings.customPack = folder;
-      try {
-        await save();
-        upgraded = candidate;
-      } catch (error) {
-        settings.customPack = previous;
-        throw error;
-      }
-    }
+    await save();
   } catch (error) {
-    if (error.code !== 'ENOENT') console.error('角色升级失败，继续使用已有角色', error.message);
+    settings = original;
+    throw error;
   }
-  if (!upgraded) await sendPack(original);
-  activePack = upgraded || original;
-  activeCustomPack = settings.customPack;
+  activePack = candidate;
 }
 
 async function importPack() {
@@ -428,19 +415,26 @@ async function importPack() {
   }
 }
 
-async function restorePack() {
+async function selectInstalledPack(folder = null) {
   if (importing) return;
   importing = true;
+  const original = settings.customPack;
+  const previousPack = activePack;
   try {
-    const candidate = await readPack(bundled);
+    const candidate = await readPack(folder ? path.join(profile, folder) : bundled);
     await sendPack(candidate);
-    activePack = candidate;
-    delete settings.customPack;
-    activeCustomPack = null;
+    if (folder) settings.customPack = folder;
+    else delete settings.customPack;
     await save();
+    activePack = candidate;
+    activeCustomPack = folder;
+    showPet();
     play('idle');
   } catch (error) {
-    if (desktopReady()) dialog.showErrorBox('无法恢复内置角色', error.message);
+    if (original) settings.customPack = original;
+    else delete settings.customPack;
+    if (previousPack && desktopReady()) await sendPack(previousPack).catch(console.error);
+    if (desktopReady()) dialog.showErrorBox('无法切换角色', error.message);
   } finally { importing = false; }
 }
 
@@ -473,7 +467,7 @@ async function checkPlayback() {
   setRoaming(false);
   if ((await sample(Date.now())).id !== 'idle') throw Error('关闭自由活动后未恢复待机');
 
-  for (const id of Object.keys(actions)) {
+  for (const id of Object.keys(activePack.animations)) {
     play(id, { now: start });
     const initial = await sample(start);
     if (initial.id !== id || !initial.square || !initial.aspectRatioPreserved) throw Error(`动作启动或比例错误：${id}`);
@@ -535,8 +529,8 @@ async function finishSmoke(error, hashes = {}) {
   }
   settings.position = originalPosition;
   settings.roam = originalRoaming;
-  smokeResult = { ok: !error, error, pack: localBrand ? 'local' : 'demo',
-    customPack: activeCustomPack, size: desktopReady() ? win.getBounds().width : null,
+  smokeResult = { ok: !error, error, pack: momongaEdition ? 'momonga' : localBrand ? 'local' : 'demo',
+    customPack: activeCustomPack, previousCustomPack: settings.previousCustomPack ?? null, size: desktopReady() ? win.getBounds().width : null,
     animations: Object.keys(hashes), checks };
   if (error) {
     await fs.writeFile(smokePath, JSON.stringify(smokeResult, null, 2));
@@ -618,9 +612,20 @@ async function launch() {
   win.webContents.on('render-process-gone', (_event, details) => trace('renderer gone ' + details.reason));
   await win.loadFile(path.join(__dirname, 'index.html'));
   trace('window loaded');
-  if (typeof settings.customPack === 'string' && /^pack-[A-Za-z0-9]+$/.test(settings.customPack)) {
+  if (momongaEdition && settings.bundledMomongaActivated !== true) {
     try {
-      await loadCustomPack();
+      await activateBundledMomonga();
+    } catch (error) {
+      if (stopping) return;
+      console.error('无法启用新版飞鼠，继续使用原选项', error.message);
+    }
+  }
+  if (!activePack && isStoredPack(settings.customPack)) {
+    try {
+      const candidate = await readPack(path.join(profile, settings.customPack));
+      await sendPack(candidate);
+      activePack = candidate;
+      activeCustomPack = settings.customPack;
     } catch (error) {
       if (stopping) return;
       delete settings.customPack;

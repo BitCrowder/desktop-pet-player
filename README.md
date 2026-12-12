@@ -8,9 +8,9 @@ Windows x64 用户可从 [Releases](https://github.com/BitCrowder/desktop-pet-pl
 
 ### 覆盖升级
 
-先在桌宠或托盘菜单点「退出」，再双击新版安装包覆盖安装。旧版如果弹出退出错误，可在任务管理器的「详细信息」里对 DesktopPetPlayer.exe 选择「结束进程树」，然后继续安装。已导入的角色、大小、位置和「自由活动」设置会继续使用。新版按原比例绘制图集，滑翔和散步结束后恢复待机。自定义图集本身的画面内容取决于角色包。
+先在桌宠或托盘菜单点「退出」，再双击新版安装包覆盖安装。旧版如果弹出退出错误，可在任务管理器的「详细信息」里对 DesktopPetPlayer.exe 选择「结束进程树」，然后继续安装。覆盖升级保留已导入的角色、大小、位置和「自由活动」设置。公开版继续使用已选角色。使用本地打包的飞鼠覆盖安装版时，首次启动会启用新版飞鼠，可通过右键菜单切回升级前的角色。新版按原比例绘制图集，滑翔和散步结束后恢复待机。自定义图集本身的画面内容取决于角色包。
 
-初次安装时，Windows 可能会提示发布者未知。发行页提供 SHA-256 校验文件，可用 PowerShell 的 `Get-FileHash .\DesktopPetPlayer-Setup-1.1.1-x64.exe -Algorithm SHA256` 核对。Windows 32 位系统不在支持范围内。
+初次安装时，Windows 可能会提示发布者未知。发行页提供 SHA-256 校验文件，可用 PowerShell 的 `Get-FileHash .\DesktopPetPlayer-Setup-1.2.0-x64.exe -Algorithm SHA256` 核对。Windows 32 位系统不在支持范围内。
 
 ## 桌面操作
 
@@ -19,7 +19,7 @@ Windows x64 用户可从 [Releases](https://github.com/BitCrowder/desktop-pet-pl
 | 拖动宠物 | 把宠物放到屏幕上合适的位置 |
 | 单击宠物 | 播放装可爱的动作 |
 | 双击宠物 | 播放打滚动作 |
-| 右键宠物 | 选择动作、导入角色包或切换「自由活动」 |
+| 右键宠物 | 选择动作或导入角色包，带跨步素材的角色可选择「捂鼻跨步」 |
 | 打开系统托盘菜单 | 显示、隐藏、重置位置或退出 |
 
 自定义角色可提供八个动作，包括待机眨眼、装可爱、滑翔、抱尾巴小睡、吃零食、打滚、探头和走两步。
@@ -28,7 +28,7 @@ Windows x64 用户可从 [Releases](https://github.com/BitCrowder/desktop-pet-pl
 
 将 `manifest.json` 和角色的 WebP 或 PNG 图集放在同一个文件夹。右键宠物，选择「导入角色包…」，再选中 `manifest.json`。应用把导入的角色复制到本机的 `%APPDATA%\DesktopPetPlayer` 数据目录。图集每格对应一帧，按从左到右、从上到下的顺序播放。每组动作可分别设置帧尺寸、每行列数和逐帧时长。
 
-`manifest.json` 的 `version` 为 `1`。`animations` 需要包含 `idle`、`act-cute`、`glide`、`tail-nap`、`snack`、`tantrum-roll`、`sneaky-peek` 和 `tiny-steps` 八项。每项填写以下字段。
+`manifest.json` 的 `version` 为 `1`。`animations` 需要包含 `idle`、`act-cute`、`glide`、`tail-nap`、`snack`、`tantrum-roll`、`sneaky-peek` 和 `tiny-steps` 八项。支持另加 `tail-wait`（抱尾等候）和 `nose-cross-step`（捂鼻跨步）。应用只列出当前角色提供的动作。每项填写以下字段。
 
 | 字段 | 内容 |
 | --- | --- |
@@ -40,7 +40,7 @@ Windows x64 用户可从 [Releases](https://github.com/BitCrowder/desktop-pet-pl
 
 ## 从源码运行
 
-准备 Node.js 22.15 或更新版本，在项目目录运行 `npm ci` 后执行 `npm start`。要生成公开版 Windows x64 安装包，先安装 NSIS 3.13，再运行 `npm run build:win`。如果 NSIS 未加入 PATH，把 `MAKENSIS_PATH` 设为编译器的完整路径。输出位于 `dist/windows/public`。
+准备 Node.js 22.15 或更新版本，在项目目录运行 `npm ci` 后执行 `npm start`。要生成公开版 Windows x64 安装包，先安装 NSIS 3.13，再运行 `npm run build:win`。如果 NSIS 未加入 PATH，把 `MAKENSIS_PATH` 设为编译器的完整路径。输出位于 `dist/windows/public`。包含个人素材的本地覆盖安装版输出到 `dist/windows/private`，沿用公开版的安装路径和桌面快捷方式。
 
 ## 许可
 

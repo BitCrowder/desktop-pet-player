@@ -13,9 +13,14 @@ assert.equal(process.platform, 'win32', 'The installer check must run on Windows
 const root = fileURLToPath(new URL('..', import.meta.url));
 const { version } = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
 const personal = process.argv.includes('--private');
-const upgrade = process.argv.includes('--upgrade-from-1.1.0');
-const previousVersion = '1.1.0';
-assert.ok(!upgrade || (!personal && version !== previousVersion), 'Upgrade verification requires a newer public build.');
+const supportedUpgrades = {
+  '1.1.0': '1b755757323ea1ebd1d0d738c1e9c1b13548f0cddaa824338651d995b652b6b6',
+  '1.1.1': 'fd46ea8ef0a219e707e2684ab9c60b7e374168cb2604ace3004805cf2afb1ac5',
+};
+const previousVersion = process.argv.find(arg => arg.startsWith('--upgrade-from-'))?.slice('--upgrade-from-'.length);
+const upgrade = previousVersion !== undefined;
+assert.ok(!upgrade || (!personal && version !== previousVersion && Object.hasOwn(supportedUpgrades, previousVersion)),
+  'Upgrade verification requires a supported previous installer and a newer public build.');
 const mode = personal ? 'private' : 'public';
 const appId = personal ? 'MomongaDesktopPet' : 'DesktopPetPlayer';
 const productName = personal ? 'Momonga Desktop Pet' : 'Desktop Pet Player';
@@ -28,7 +33,7 @@ const installedIcon = path.join(installedDir, 'resources', 'app', 'app', 'shortc
 const uninstaller = path.join(installedDir, 'Uninstall.exe');
 const profile = path.join(process.env.APPDATA, appId);
 const previousInstallerUrl = `https://github.com/BitCrowder/desktop-pet-player/releases/download/v${previousVersion}/DesktopPetPlayer-Setup-${previousVersion}-x64.exe`;
-const previousInstallerSha = '1b755757323ea1ebd1d0d738c1e9c1b13548f0cddaa824338651d995b652b6b6';
+const previousInstallerSha = supportedUpgrades[previousVersion];
 const execFileAsync = promisify(execFile);
 let ownsTestProfile = false;
 
@@ -119,7 +124,7 @@ async function setUpPreviousVersion(fixtures) {
   console.log(`Downloading and installing the released v${previousVersion} package.`);
   const previousInstaller = path.join(fixtures, 'previous-setup.exe');
   const response = await fetch(previousInstallerUrl, { signal: AbortSignal.timeout(180_000) });
-  assert.ok(response.ok && response.body, `Could not download the public v1.0.0 installer: HTTP ${response.status}.`);
+  assert.ok(response.ok && response.body, `Could not download the public v${previousVersion} installer: HTTP ${response.status}.`);
   await pipeline(response.body, createWriteStream(previousInstaller));
   assert.equal(await sha256(previousInstaller), previousInstallerSha, `The downloaded v${previousVersion} installer checksum does not match.`);
   await run(previousInstaller, ['/S']);
@@ -142,11 +147,14 @@ async function setUpPreviousVersion(fixtures) {
 
   return {
     settings,
+    async assertPackPreserved() {
+      const after = await Promise.all(tracks.map(file => sha256(path.join(fixturePack, file))));
+      assert.deepEqual(after, before, 'Windows upgrade changed the imported animation pack.');
+    },
     async assertPreserved() {
       assert.equal(await readFile(path.join(profile, 'settings.json'), 'utf8'), settingBytes,
         'Windows upgrade changed the saved settings.');
-      const after = await Promise.all(tracks.map(file => sha256(path.join(fixturePack, file))));
-      assert.deepEqual(after, before, 'Windows upgrade changed the imported animation pack.');
+      await this.assertPackPreserved();
     },
   };
 }
@@ -175,24 +183,29 @@ try {
     assert.deepEqual(await readFile(path.join(installedPack, file)), await readFile(path.join(sourcePack, file)),
       `The installed animation ${file} does not match the selected asset pack.`);
   }
-  const resultFile = path.join(fixtures, 'renderer-result.json');
-  const chromiumLog = path.join(fixtures, 'chromium.log');
-  try {
-    console.log('Launching the installed Windows x64 app with the verified animation pack.');
-    const smokeArgs = [`--smoke-file=${resultFile}`, '--enable-logging=file', `--log-file=${chromiumLog}`];
-    if (prior) smokeArgs.push(`--smoke-profile=${profile}`);
-    await run(installedExe, smokeArgs);
-  } catch (error) {
-    for (const diagnostic of [resultFile, `${resultFile}.trace`, chromiumLog]) {
-      if (await exists(diagnostic)) {
-        const log = await readFile(diagnostic, 'utf8');
-        console.error(`--- ${path.basename(diagnostic)} ---\n${log.slice(-30_000)}`);
+  async function launchInstalled(label) {
+    const resultFile = path.join(fixtures, label + '.json');
+    const chromiumLog = path.join(fixtures, label + '-chromium.log');
+    try {
+      console.log('Launching the installed Windows x64 app with the verified animation pack.');
+      const smokeArgs = [`--smoke-file=${resultFile}`, '--enable-logging=file', `--log-file=${chromiumLog}`];
+      if (prior) smokeArgs.push(`--smoke-profile=${profile}`);
+      await run(installedExe, smokeArgs);
+    } catch (error) {
+      for (const diagnostic of [resultFile, `${resultFile}.trace`, chromiumLog]) {
+        if (await exists(diagnostic)) {
+          const log = await readFile(diagnostic, 'utf8');
+          console.error(`--- ${path.basename(diagnostic)} ---\n${log.slice(-30_000)}`);
+        }
       }
+      throw error;
     }
-    throw error;
+    const result = JSON.parse(await readFile(resultFile, 'utf8'));
+    assert.equal(result.ok, true, 'The installed renderer did not complete its checks.');
+    return result;
   }
-  const result = JSON.parse(await readFile(resultFile, 'utf8'));
-  assert.equal(result.ok, true, 'The installed renderer did not complete its checks.');
+
+  const result = await launchInstalled('renderer-result');
   if (prior) {
     assert.equal(result.customPack, prior.settings.customPack, 'The upgraded app did not load the saved custom pack.');
     assert.equal(result.size, prior.settings.size, 'The upgraded app did not restore the saved pet size.');
@@ -209,6 +222,37 @@ try {
   }
   if (prior) await prior.assertPreserved();
 
+  let bundledUpgrade;
+  if (prior) {
+    // Exercise the Momonga edition's first-launch behavior with the public
+    // demo art. The published installer has already been checked above.
+    const appManifestFile = path.join(installedDir, 'resources', 'app', 'package.json');
+    const appManifest = JSON.parse(await readFile(appManifestFile, 'utf8'));
+    await writeFile(appManifestFile, JSON.stringify({ ...appManifest, bundledPetPack: 'momonga' }));
+    const fixture = JSON.parse(manifest);
+    const extra = fixture.animations['act-cute'];
+    fixture.animations['nose-cross-step'] = { ...extra };
+    fixture.animations['tail-wait'] = { ...extra };
+    await writeFile(path.join(installedPack, 'manifest.json'), JSON.stringify(fixture));
+
+    bundledUpgrade = await launchInstalled('bundled-pack-upgrade');
+    assert.equal(bundledUpgrade.pack, 'momonga');
+    assert.equal(bundledUpgrade.customPack, null, 'The edition should open its bundled character.');
+    assert.equal(bundledUpgrade.previousCustomPack, prior.settings.customPack);
+    assert.equal(bundledUpgrade.size, prior.settings.size);
+    assert.ok(bundledUpgrade.animations.includes('nose-cross-step'));
+    assert.ok(bundledUpgrade.animations.includes('tail-wait'));
+    const preserved = { ...prior.settings };
+    delete preserved.customPack;
+    const activated = JSON.parse(await readFile(path.join(profile, 'settings.json'), 'utf8'));
+    assert.deepEqual(activated, {
+      ...preserved,
+      bundledMomongaActivated: true,
+      previousCustomPack: prior.settings.customPack,
+    });
+    await prior.assertPackPreserved();
+  }
+
   // Run a copy so the uninstaller can remove its original executable synchronously.
   const testUninstaller = path.join(fixtures, 'Uninstall.exe');
   await copyFile(uninstaller, testUninstaller);
@@ -220,7 +264,8 @@ try {
   }
   const evidence = { installer: filename, sha256: expectedHash, windowsRelease: release(), architecture: process.arch,
     desktopAndStartMenuShortcutsVerified: true, appProcessExitedNormally: true,
-    ...(prior && { upgradedFrom: previousVersion, existingSettingsAndPackPreserved: true }), result };
+    ...(prior && { upgradedFrom: previousVersion, existingSettingsAndPackPreserved: true,
+      bundledEditionActivationTestedWithPublicFixture: true, bundledUpgrade }), result };
   await writeFile(path.join(outputDir, 'smoke-results.json'), JSON.stringify(evidence, null, 2) + '\n');
   console.log(evidence);
 } finally {

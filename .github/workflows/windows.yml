@@ -40,7 +40,7 @@ jobs:
           if (Test-Path -LiteralPath 'private-assets') { throw 'The public checkout contains private assets.' }
           npm run build:win
       - name: Verify Windows upgrade, shortcuts, animation, and normal quit
-        run: npm run smoke:win -- --upgrade-from-1.1.0
+        run: npm run smoke:win -- --upgrade-from-1.1.1
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-pet-player-windows-x64

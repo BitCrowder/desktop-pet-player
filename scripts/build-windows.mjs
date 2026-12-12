@@ -30,7 +30,7 @@ if ((personal || petUpgrade) && process.env.CI) {
 const mode = personal || petUpgrade ? 'private' : 'public';
 const appId = personal ? 'MomongaDesktopPet' : 'DesktopPetPlayer';
 const productName = personal ? 'Momonga Desktop Pet' : 'Desktop Pet Player';
-const packSource = path.join(root, personal ? 'private-assets/pet-pack-v1.1' : 'demo-pack');
+const packSource = path.join(root, personal || petUpgrade ? 'private-assets/pet-pack-v1.1' : 'demo-pack');
 const outputDir = path.join(root, 'dist', 'windows', mode);
 const filename = petUpgrade ? `${appId}-Momonga-Update-${appPackage.version}-x64.exe` :
   `${appId}-Setup-${appPackage.version}-x64.exe`;
@@ -125,21 +125,18 @@ try {
   await copyTree(packSource, path.join(payload, 'resources', 'pet-pack'));
   await cp(path.join(root, 'LICENSE'), path.join(appDir, 'LICENSE'));
   await cp(path.join(root, 'ASSET-NOTICE.md'), path.join(appDir, 'ASSET-NOTICE.md'));
-  if (petUpgrade) {
-    const upgrade = path.join(root, 'private-assets', 'pet-pack-v1.1');
-    const installedUpgrade = path.join(payload, 'resources', 'pet-upgrade');
-    await copyTree(upgrade, installedUpgrade);
-    await cp(path.join(root, 'private-assets', 'upgrade.json'), path.join(installedUpgrade, 'upgrade.json'));
-  }
   if (personal || petUpgrade) {
     await cp(path.join(root, 'private-assets', 'shortcut.ico'), path.join(appDir, 'app', 'shortcut.ico'));
+    await cp(path.join(root, 'private-assets', 'tray.png'), path.join(appDir, 'app', 'tray.png'));
     await cp(path.join(root, 'private-assets', 'INSTALL-ZH-CN.txt'), path.join(payload, 'INSTALL-ZH-CN.txt'));
+    await cp(path.join(root, 'private-assets', 'MOMONGA-ASSET-NOTICE.txt'), path.join(payload, 'MOMONGA-ASSET-NOTICE.txt'));
   }
   await writeFile(path.join(appDir, 'package.json'), JSON.stringify({
     name: appId,
     productName,
     version: appPackage.version,
     main: appPackage.main,
+    ...(petUpgrade && { bundledPetPack: 'momonga' }),
   }, null, 2) + '\n');
 
   const uninstallFiles = path.join(staging, 'uninstall-files.nsh');

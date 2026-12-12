@@ -1,6 +1,6 @@
 {
   "name": "desktop-pet-player",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "private": true,
   "description": "A local desktop companion with selectable animation packs",
   "main": "app/main.cjs",
@@ -10,6 +10,7 @@
   "scripts": {
     "start": "electron .",
     "build:win": "node scripts/build-windows.mjs",
+    "build:win:momonga-upgrade": "node scripts/build-windows.mjs --pet-upgrade",
     "build:win:private": "node scripts/build-windows.mjs --private",
     "smoke:win": "node scripts/windows-smoke.mjs"
   },
