@@ -181,3 +181,12 @@ test('rest is deferred during interaction and never lost, manual tricks count in
     }
   }
 });
+
+test('a real hover and scheduled peek share a cooldown, without dropping a card', () => {
+  const b=square({x:-500,y:10},128,area);
+  const rover=makeRoamer(()=>0.13);
+  rover.interacted('sneaky-peek');
+  for(let i=0;i<8;i++) assert.notEqual(rover.next(full,b,area,true,false).id,'sneaky-peek');
+  assert.equal(rover.next(full,b,area,true,false),undefined);
+  assert.equal(rover.next(full,b,area,true,true).id,'sneaky-peek');
+});

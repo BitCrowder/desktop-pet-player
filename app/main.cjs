@@ -50,6 +50,7 @@ let resizeTimer;
 let geometryBusy = false;
 let offset = { x: 0, y: 0 };
 let lastCursor;
+const peekCooldown = 45000;
 let lastPeek = -Infinity;
 let hover;
 let menuOpen = false;
@@ -236,7 +237,7 @@ function updateCursor(now) {
   const nearby = local.x > -0.15 && local.x < 1.15 && local.y > -0.1 && local.y < 1.15;
   const cursorMoved = lastScreenCursor && (cursor.x !== lastScreenCursor.x || cursor.y !== lastScreenCursor.y);
   const canReact = nearby && settings.roam && !pressed && !click && !menuOpen &&
-    !importing && !loading && current === 'idle' && now >= nextPeekAt && now - lastPeek >= 45000;
+    !importing && !loading && current === 'idle' && now >= nextPeekAt && now - lastPeek >= peekCooldown;
   if (!canReact) hover = null;
   else if (!nearbyBefore && cursorMoved) hover = { ...cursor, since: now, entered: now };
   else if (hover && now - hover.entered > 2500) hover = null;
@@ -329,8 +330,12 @@ function behaviors(now) {
   if (pressed || click || hover || menuOpen || importing || loading || !settings.roam || !win.isVisible() ||
       !activePack || current !== 'idle' || now < nextRoamAt) return;
   const bounds = currentBox();
-  const action = roamer.next(activePack.animations, bounds, screen.getDisplayMatching(bounds).workArea, now >= restAfter);
-  nextRoamAt = action ? now : Math.max(restAfter, now + 1000);
+  const peekAfter = lastPeek + peekCooldown;
+  const action = roamer.next(activePack.animations, bounds, screen.getDisplayMatching(bounds).workArea,
+    now >= restAfter, now >= peekAfter);
+  // A blocked final action stays in the round. Only wait until the earliest
+  // possible retry; never apply a nap timer to an unrelated reaction.
+  nextRoamAt = action ? now : Math.min(...[restAfter, peekAfter].filter(t => t > now), now + 10000);
   if (action) play(action.id, { ...action, now });
 }
 

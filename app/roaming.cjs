@@ -60,12 +60,12 @@ function makeRoamer(random = Math.random) {
     }
     return arrange(pool) ? order : pool;
   }
-  function next(animations, bounds, area, canNap = true) {
+  function next(animations, bounds, area, canNap = true, canPeek = true) {
     if (animations !== source || !deck.length) {
       source = animations;
       deck = refill(animations);
     }
-    const ready = a => canNap || group(a.id) !== 'nap';
+    const ready = a => (canNap || group(a.id) !== 'nap') && (canPeek || a.id !== 'sneaky-peek');
     const spaced = a => !last || (a.id !== last && (group(a.id) !== group(last) || group(last) === 'expression'));
     let index = deck.findIndex(a => ready(a) && spaced(a));
     if (index < 0) index = deck.findIndex(ready);
