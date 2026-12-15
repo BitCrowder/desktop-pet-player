@@ -484,6 +484,12 @@ function sample(now) {
   });
 }
 
+// On Windows, getBounds returns an enclosing DIP rectangle. For example,
+// wrapping 623 physical pixels at 175% can yield ceil(356.00003). During
+// installer QA only, ask the parent test to measure this exact HWND before
+// advancing. No helper process runs in the distributed player.
+let nativeSamples = 0;
+let roundedSamples = 0;
 async function checkPlayback() {
   const originalBounds = currentBox();
   const start = Date.now();
@@ -510,9 +516,42 @@ async function checkPlayback() {
   setRoaming(false);
   if ((await sample(Date.now())).id !== 'idle' || motion) throw Error('关闭自由活动后未恢复待机');
   positionPet(originalBounds);
-  function assertSize(size, label) {
+  const nativeProbe = process.platform === 'win32' && process.argv.includes('--verify-physical-size');
+  let measuredAt = '';
+  async function assertSize(size, label, force = false) {
     const b = win.getBounds();
-    if (b.width !== size || b.height !== size) throw Error(label + ' 原生尺寸异常 ' + JSON.stringify(b) + ' 预期 ' + size);
+    const exact = b.width === size && b.height === size;
+    if (exact && (!force || !nativeProbe)) return;
+    if (!nativeProbe || Math.abs(b.width - size) > 1 || Math.abs(b.height - size) > 1) {
+      throw Error(label + ' 原生尺寸异常 ' + JSON.stringify(b) + ' 预期 ' + size);
+    }
+    const key = JSON.stringify(b);
+    if (!force && key === measuredAt) return;
+    const scale = screen.getDisplayMatching(b).scaleFactor;
+    const expected = Math.round(size * scale);
+    const request = smokePath + '.measure';
+    const reply = smokePath + '.pixels';
+    const hwnd = win.getNativeWindowHandle().readBigUInt64LE().toString();
+    await fs.writeFile(request + '.tmp', hwnd);
+    await fs.rename(request + '.tmp', request);
+    const timeout = Date.now() + 12000;
+    let value;
+    for (;;) {
+      try { value = await fs.readFile(reply, 'utf8'); break; }
+      catch (e) {
+        if (e.code !== 'ENOENT' || Date.now() >= timeout) throw Error('Windows pixel measurement timed out: ' + e.message);
+        await delay(5);
+      }
+    }
+    await fs.unlink(reply);
+    if (value !== expected + 'x' + expected) {
+      throw Error(label + ' Windows pixels ' + value + ' expected ' + expected + 'x' + expected + ' for ' + key);
+    }
+    const css = await sample(Date.now());
+    if (css.cssWidth !== size || css.cssHeight !== size || !css.square) throw Error(label + ' 画布尺寸变化');
+    measuredAt = key;
+    nativeSamples++;
+    if (!exact) roundedSamples++;
   }
   for (const side of sizes) {
     chooseSize(side, false);
@@ -529,14 +568,14 @@ async function checkPlayback() {
       if (first.id !== action.id || first.cssWidth !== side || first.cssHeight !== side || !first.square) throw Error('画布异常 ' + JSON.stringify(first));
       for (let t = t0; t < t1; t += 25) {
         advancePlayback(t);
-        assertSize(side, action.label);
+        await assertSize(side, action.label, t === t0);
       }
       advancePlayback(t1);
       await delay(45);
       const landed = await sample(t1 + 45);
       const actual = win.getBounds();
       const b = { x: actual.x + landed.dx, y: actual.y + landed.dy };
-      assertSize(side, action.label + '结束');
+      await assertSize(side, action.label + '结束', true);
       if (landed.id !== 'idle' || landed.cssWidth !== side || landed.cssHeight !== side ||
           !Number.isFinite(b.x + b.y) || Math.abs(b.x - endX) > 1 || Math.abs(b.y - endY) > 1) throw Error('移动终点异常 ' + JSON.stringify({ b, endX, endY, landed }));
     }
@@ -557,9 +596,8 @@ async function checkPlayback() {
       const after = await sample(end);
       if (after.id !== 'idle') throw Error(`动作未恢复待机：${id}`);
     } else play('idle', { now: start });
-    const { width, height } = win.getBounds();
+    await assertSize(originalBounds.width, id);
     const { x, y } = currentBox();
-    if (width !== originalBounds.width || height !== originalBounds.height || width !== height) throw Error('动作改变了窗口尺寸');
     if (travel && (Math.abs(x - travel.endX) > 1 || Math.abs(y - travel.endY) > 1)) throw Error(`移动未在原高度完成：${id}`);
   }
 
@@ -578,7 +616,8 @@ async function checkPlayback() {
   advancePlayback(hold + 5000);
   const dragged = await sample(hold + 5000);
   const moved = win.getBounds();
-  if (moved.x === before.x || moved.width !== before.width || moved.height !== before.height ||
+  await assertSize(originalBounds.width, '拖动', true);
+  if (moved.x === before.x ||
       dragged.id !== frozen.id || dragged.frame !== frozen.frame || !dragged.square) throw Error('拖动改变了画面或尺寸');
   endPointer(false, hold + 5000);
   play('idle');
@@ -608,7 +647,7 @@ async function finishSmoke(error, hashes = {}) {
   settings.position = originalPosition;
   settings.roam = originalRoaming;
   smokeResult = { ok: !error, error, pack: momongaEdition ? 'momonga' : localBrand ? 'local' : 'demo',
-    displayScale: desktopReady() ? screen.getDisplayMatching(currentBox()).scaleFactor : null,
+    nativeSamples, roundedSamples, displayScale: desktopReady() ? screen.getDisplayMatching(currentBox()).scaleFactor : null,
     customPack: activeCustomPack, previousCustomPack: settings.previousCustomPack ?? null, size: desktopReady() ? win.getBounds().width : null,
     animations: Object.keys(hashes), checks };
   if (error) {

@@ -183,15 +183,53 @@ try {
     assert.deepEqual(await readFile(path.join(installedPack, file)), await readFile(path.join(sourcePack, file)),
       `The installed animation ${file} does not match the selected asset pack.`);
   }
+  // Read the installed app's actual physical outer rectangle. The helper
+  // only runs in the isolated Windows test, never in the app or installer.
+  function measureWindow(resultFile) {
+    const script = `
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class PetWindow {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Rect { public int left, top, right, bottom; }
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out Rect r);
+    [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr value);
+    public static string Measure(long h) {
+        Rect r;
+        if (!GetWindowRect(new IntPtr(h), out r)) throw new Exception("Cannot measure desktop pet");
+        return (r.right-r.left).ToString() + "x" + (r.bottom-r.top).ToString();
+    }
+}
+'@
+[void][PetWindow]::SetThreadDpiAwarenessContext([IntPtr](-4))
+$req = $env:PET_RESULT + '.measure'
+$reply = $env:PET_RESULT + '.pixels'
+$deadline = [DateTime]::UtcNow.AddSeconds(100)
+while ([DateTime]::UtcNow -lt $deadline) {
+  if ([IO.File]::Exists($req)) {
+    $value = [PetWindow]::Measure([long][IO.File]::ReadAllText($req))
+    [IO.File]::Delete($req)
+    [IO.File]::WriteAllText($reply + '.tmp', $value)
+    [IO.File]::Move($reply + '.tmp', $reply)
+  } else { [Threading.Thread]::Sleep(4) }
+}
+`;
+    return spawn('powershell.exe', ['-NoLogo','-NoProfile','-NonInteractive','-Command',script], {
+      stdio:'inherit', env:{ ...process.env, PET_RESULT:resultFile },
+    });
+  }
   async function launchInstalled(label, scale) {
     const resultFile = path.join(fixtures, label + '.json');
     const chromiumLog = path.join(fixtures, label + '-chromium.log');
+    const probe = measureWindow(resultFile);
     try {
       console.log('Launching the installed Windows x64 app with the verified animation pack.');
       const smokeArgs = [`--smoke-file=${resultFile}`, '--enable-logging=file', `--log-file=${chromiumLog}`];
       if (scale) smokeArgs.push('--force-device-scale-factor=' + scale);
       if (prior) smokeArgs.push(`--smoke-profile=${profile}`);
-      await run(installedExe, smokeArgs);
+      await run(installedExe, [...smokeArgs, '--verify-physical-size']);
     } catch (error) {
       for (const diagnostic of [resultFile, `${resultFile}.trace`, chromiumLog]) {
         if (await exists(diagnostic)) {
@@ -200,8 +238,10 @@ try {
         }
       }
       throw error;
-    }
+    } finally { probe.kill(); }
     const result = JSON.parse(await readFile(resultFile, 'utf8'));
+    assert.ok(result.nativeSamples >= 19, 'Missing physical Windows measurements');
+    console.log(label, 'GetWindowRect samples', result.nativeSamples, 'with rounded DIP reports',result.roundedSamples);
     assert.equal(result.ok, true, 'The installed renderer did not complete its checks.');
     return result;
   }
@@ -261,7 +301,7 @@ try {
     assert.equal(check.ok, true);
     assert.equal(check.displayScale, scale);
     assert.ok(check.checks.includes('fixed-size-all-motion-ticks'));
-    scaleChecks.push({ requestedScale: scale, reportedScale: check.displayScale, pack: check.pack, checks: check.checks });
+    scaleChecks.push({ requestedScale: scale, reportedScale: check.displayScale, nativeSamples: check.nativeSamples, roundedSamples: check.roundedSamples, pack: check.pack, checks: check.checks });
   }
   console.log('Windows movement checks', JSON.stringify(scaleChecks));
   // Run a copy so the uninstaller can remove its original executable synchronously.
