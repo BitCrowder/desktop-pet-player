@@ -93,3 +93,43 @@ test('move calls never recycle a rounded or stretched OS window size', () => {
     assert.deepEqual(canvasPoint({x:70,y:20},bigger,size),{x:0,y:0});
   }
 });
+
+test('walks actually travel in both directions each round after landing near an edge', () => {
+  let seed = 1216324219;
+  const random = () => ((seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) / 4294967296);
+  for (const size of [176,128,224]) {
+    const roamer = makeRoamer(random);
+    let b = square({x:-size-20, y:0}, size, area);
+    for (let round=0;round<500;round++) {
+      const directions = [];
+      for (let j=0;j<9;j++) {
+        const action = roamer.next(full, b, area);
+        if (!action.direction && action.id !== 'glide') continue;
+        const t = planTravel({...action, bounds:b, area}, random);
+        if (action.direction) directions.push(Math.sign(t.endX-b.x));
+        b = square({x:t.endX,y:t.endY},size,area);
+      }
+      assert.deepEqual(directions.sort(), [-1,1]);
+    }
+  }
+});
+
+test('fractional DPI keeps both native edges on pixels without losing fine travel', () => {
+  for (const scaleFactor of [1,1.25,1.5,1.75,2,2.25,2.5,3]) for (const size of [128,176,224]) {
+    const display = {scaleFactor,bounds:{x:-1920,y:-200}};
+    const work = {...area,x:-1917,width:1913,height:1039};
+    let b = {x:0,y:0};
+    const win = { getBounds:()=>b, setBounds:next=>{b=next;} };
+    for (let i=0;i<2000;i++) {
+      const pos = square({x:work.x+i,y:work.y+i},size,work);
+      const offset=place(win,pos,size,work,display);
+      for(const key of ['x','y']) {
+        assert.equal(b[key]+offset[key],pos[key]);
+        const px = (b[key]-display.bounds[key])*scaleFactor;
+        assert(Number.isInteger(px) && Number.isInteger(px+size*scaleFactor));
+        assert(Math.abs(offset[key])<=3);
+      }
+      assert.deepEqual(square(b,size,work),b);
+    }
+  }
+});

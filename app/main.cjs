@@ -48,6 +48,7 @@ let ignoring = true;
 let automaticAction = false;
 let resizeTimer;
 let geometryBusy = false;
+let offset = { x: 0, y: 0 };
 let lastCursor;
 let lastPeek = 0;
 let lastScreenCursor;
@@ -110,14 +111,19 @@ function save() {
 
 function currentBox() {
   const { x, y } = win.getBounds();
-  return { x, y, width: settings.size, height: settings.size };
+  return { x: x + offset.x, y: y + offset.y, width: settings.size, height: settings.size };
 }
 
 function positionPet(position, area = screen.getDisplayMatching({ ...position, width: settings.size, height: settings.size }).workArea) {
   if (!desktopReady() || geometryBusy) return;
   geometryBusy = true;
   try {
-    place(win, position, settings.size, area);
+    const display = screen.getDisplayMatching(area);
+    const next = place(win, position, settings.size, area, display);
+    if (next.x !== offset.x || next.y !== offset.y) {
+      offset = next;
+      win.webContents.send('pet:offset', offset);
+    }
   } finally {
     geometryBusy = false;
   }
@@ -153,7 +159,7 @@ function chooseSize(size, persist = true) {
 
 function remember() {
   if (!desktopReady()) return;
-  const { x, y } = win.getBounds();
+  const { x, y } = currentBox();
   settings.position = { x, y };
   void save().catch(console.error);
 }
@@ -169,7 +175,7 @@ function refreshIgnore() {
 function beginPointer(cursor, now = Date.now()) {
   if (pressed || importing) return;
   activity();
-  const { x, y } = win.getBounds();
+  const { x, y } = currentBox();
   const secondClick = Boolean(click);
   clearTimeout(click);
   click = null;
@@ -218,7 +224,7 @@ function updateCursor(now) {
   const cursor = screen.getCursorScreenPoint();
   if (pressed) movePointer(cursor);
   const bounds = win.getBounds();
-  const local = canvasPoint(cursor, bounds, settings.size);
+  const local = canvasPoint({ x: cursor.x - offset.x, y: cursor.y - offset.y }, bounds, settings.size);
   if (!lastCursor || lastCursor.x !== local.x || lastCursor.y !== local.y) {
     lastCursor = local;
     win.webContents.send('pet:cursor', local);
@@ -528,10 +534,11 @@ async function checkPlayback() {
       advancePlayback(t1);
       await delay(45);
       const landed = await sample(t1 + 45);
-      const b = win.getBounds();
+      const actual = win.getBounds();
+      const b = { x: actual.x + landed.dx, y: actual.y + landed.dy };
       assertSize(side, action.label + '结束');
       if (landed.id !== 'idle' || landed.cssWidth !== side || landed.cssHeight !== side ||
-          Math.abs(b.x - endX) > 1 || Math.abs(b.y - endY) > 1) throw Error('移动终点异常 ' + JSON.stringify({ b, endX, endY, landed }));
+          !Number.isFinite(b.x + b.y) || Math.abs(b.x - endX) > 1 || Math.abs(b.y - endY) > 1) throw Error('移动终点异常 ' + JSON.stringify({ b, endX, endY, landed }));
     }
   }
   chooseSize(originalBounds.width, false);
@@ -550,7 +557,8 @@ async function checkPlayback() {
       const after = await sample(end);
       if (after.id !== 'idle') throw Error(`动作未恢复待机：${id}`);
     } else play('idle', { now: start });
-    const { width, height, x, y } = win.getBounds();
+    const { width, height } = win.getBounds();
+    const { x, y } = currentBox();
     if (width !== originalBounds.width || height !== originalBounds.height || width !== height) throw Error('动作改变了窗口尺寸');
     if (travel && (Math.abs(x - travel.endX) > 1 || Math.abs(y - travel.endY) > 1)) throw Error(`移动未在原高度完成：${id}`);
   }

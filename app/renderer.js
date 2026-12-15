@@ -66,6 +66,13 @@ function sizeCanvas(side) {
   }
 }
 
+window.pet.on('offset', ({ x, y }) => {
+  const scale = window.devicePixelRatio || 1;
+  // Translate by whole physical pixels. A transform leaves layout and the
+  // source frame scale untouched, including at 125% and 150% display zoom.
+  const pixel = n => Math.round(n * scale) / scale;
+  canvas.style.transform = 'translate(' + pixel(x) + 'px,' + pixel(y) + 'px)';
+});
 window.pet.on('size', sizeCanvas);
 window.pet.on('pack', async ({ animations, token, size }) => {
   sizeCanvas(size);
@@ -120,7 +127,8 @@ canvas.addEventListener('contextmenu', event => {
 window.pet.on('sample', ({ now, token }) => {
   paintAt(now);
   const [id, frame] = lastDraw.split(':');
-  window.pet.send('sampled', { token, id, frame: Number(frame), cssWidth: canvas.offsetWidth, cssHeight: canvas.offsetHeight, flip: lastDraw.endsWith(':true'),
+  const { x: dx, y: dy } = canvas.getBoundingClientRect();
+  window.pet.send('sampled', { token, id, dx, dy, frame: Number(frame), cssWidth: canvas.offsetWidth, cssHeight: canvas.offsetHeight, flip: lastDraw.endsWith(':true'),
     aspectRatioPreserved: artAspectRatioPreserved, square: canvas.width === canvas.height && canvas.offsetWidth === canvas.offsetHeight });
 });
 

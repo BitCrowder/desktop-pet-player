@@ -54,7 +54,11 @@ function planTravel({ id, direction, automatic = false, facing, bounds, area }, 
   if (automatic && glide && Math.min(left, right) > 160) sign = random() < 0.5 ? -1 : 1;
   if (automatic && space(bounds, area, sign) < 24) sign = -sign;
   const distance = automatic ? Math.round(glide ? 170 + 230 * random() : 86 + 112 * random()) : glide ? 126 : 94;
-  const endX = bounds.x + sign * Math.min(distance, space(bounds, area, sign));
+  // Leave room for the next step in either direction. Otherwise an automatic
+  // glide can pin the pet to the edge and reverse the last walk of the round.
+  const margin = automatic && glide ? Math.min(72, Math.floor((left + right) / 3)) : 0;
+  const available = Math.max(0, space(bounds, area, sign) - margin);
+  const endX = bounds.x + sign * Math.min(distance, available);
   // A wandering glide can cross between heights. Walks and manual glides stay
   // level. No second vertical arch on top of the lift in the artwork.
   let endY = bounds.y;

@@ -256,9 +256,10 @@ try {
   }
 
   const scaleChecks = [];
-  for (const scale of [1.25, 1.5, 2]) {
+  for (const scale of [1.25, 1.5, 1.75, 2]) {
     const check = await launchInstalled('scale-' + scale, scale);
     assert.equal(check.ok, true);
+    assert.equal(check.displayScale, scale);
     assert.ok(check.checks.includes('fixed-size-all-motion-ticks'));
     scaleChecks.push({ requestedScale: scale, reportedScale: check.displayScale, pack: check.pack, checks: check.checks });
   }
