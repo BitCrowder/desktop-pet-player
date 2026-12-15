@@ -17,28 +17,76 @@ function catalogFor(animations, momonga) {
   ].filter(action => animations[action.id]);
 }
 
+function group(id) {
+  if (id === 'tiny-steps' || id === 'glide') return 'travel';
+  if (['snack', 'nose-cross-step', 'tantrum-roll'].includes(id)) return 'show';
+  if (id === 'tail-wait' || id === 'tail-nap') return 'nap';
+  return 'expression';
+}
+
 function makeRoamer(random = Math.random) {
   let source, deck = [], last;
-  function next(animations, bounds, area) {
+  const ranges = {
+    start: [6, 10], manual: [12, 18], expression: [8, 12], travel: [8, 13],
+    show: [14, 20], nap: [17, 24],
+  };
+  function delay(type = 'expression') {
+    const [min, max] = ranges[type] || ranges[group(type)];
+    return min * 1000 + Math.floor((max - min) * 1000 * random());
+  }
+  function refill(animations) {
+    const pool = catalogFor(animations, false).filter(a => a.id !== 'idle');
+    for (let i = pool.length - 1; i > 0; --i) {
+      const j = Math.floor(random() * (i + 1));
+      [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+    // Find a whole round up front so the final two cards cannot both be
+    // performances or trips. The two walks share a group but keep directions.
+    const order = [];
+    function arrange(remaining) {
+      if (!remaining.length) return true;
+      const previous = order.at(-1)?.id ?? last;
+      for (const action of remaining) {
+        const kind = group(action.id);
+        if (!order.length && (kind === 'show' || action.id === 'glide')) continue;
+        if (kind === 'nap' && remaining.length > 3) continue;
+        if (previous && (previous === action.id ||
+            (kind === group(previous) && kind !== 'expression'))) continue;
+        order.push(action);
+        if (arrange(remaining.filter(x => x !== action))) return true;
+        order.pop();
+      }
+      return false;
+    }
+    return arrange(pool) ? order : pool;
+  }
+  function next(animations, bounds, area, canNap = true) {
     if (animations !== source || !deck.length) {
       source = animations;
-      // Idle plays between every two draws. Give each other action one turn.
-      deck = catalogFor(animations, false).filter(a => a.id !== 'idle');
-      for (let i = deck.length - 1; i > 0; --i) {
-        const j = Math.floor(random() * (i + 1));
-        [deck[i], deck[j]] = [deck[j], deck[i]];
-      }
+      deck = refill(animations);
     }
-    const feasible = a => !a.direction || space(bounds, area, a.direction) >= 24;
-    let index = deck.findIndex(a => feasible(a) && a.id !== last);
-    if (index < 0) index = deck.findIndex(feasible);
-    if (index < 0) index = 0;
+    const ready = a => canNap || group(a.id) !== 'nap';
+    const spaced = a => !last || (a.id !== last && (group(a.id) !== group(last) || group(last) === 'expression'));
+    let index = deck.findIndex(a => ready(a) && spaced(a));
+    if (index < 0) index = deck.findIndex(ready);
+    if (index < 0) return;
+    const chosen = deck[index];
+    if (chosen.direction && space(bounds, area, chosen.direction) < 24) {
+      const other = deck.findIndex(a => a.direction === -chosen.direction);
+      if (other >= 0) index = other;
+    }
     const action = deck.splice(index, 1)[0];
-    if (!action) return;
     last = action.id;
     return { ...action, automatic: true };
   }
-  return { next, delay: () => 4500 + Math.floor(4500 * random()) };
+  function interacted(id, direction) {
+    if (id === 'idle') return;
+    last = id;
+    // A manual trick or a real hover counts for this round.
+    const i = deck.findIndex(a => a.id === id && a.direction === direction);
+    if (i >= 0) deck.splice(i, 1);
+  }
+  return { next, delay, interacted };
 }
 
 function space(bounds, area, sign) {

@@ -53,7 +53,7 @@ test('each shuffle covers all available actions, including both walks, even with
       const run = Array.from({ length:expected.length }, () => key(roamer.next(full, start, area)));
       assert.deepEqual(run.sort(), expected);
     }
-    assert.ok(roamer.delay() >= 4500 && roamer.delay() < 9000);
+    assert.ok(roamer.delay() >= 8000 && roamer.delay() < 12000);
     roamer.next(full,start,area);
     assert.equal(roamer.next({ idle:{}, 'tail-nap':{} },start,area).id,'tail-nap');
   }
@@ -130,6 +130,54 @@ test('fractional DPI keeps both native edges on pixels without losing fine trave
         assert(Math.abs(offset[key])<=3);
       }
       assert.deepEqual(square(b,size,work),b);
+    }
+  }
+});
+
+test('a quiet opening, spaced performances, and a late finite nap survive reshuffles', () => {
+  let seed = 43;
+  const rnd = () => ((seed = (Math.imul(1664525,seed)+1013904223) >>> 0) / 4294967296);
+  const group = id => ['tiny-steps','glide'].includes(id) ? 'travel' :
+    ['snack','tantrum-roll','nose-cross-step'].includes(id) ? 'show' : id;
+  const legacy = {...full};
+  delete legacy['nose-cross-step'];
+  delete legacy['tail-wait'];
+  for (const pack of [full,legacy]) {
+    const rover = makeRoamer(rnd);
+    const count = catalogFor(pack,true).length - 1;
+    let last;
+    for (let k=0;k<300;k++) {
+      const round=[];
+      for (let i=0;i<count;i++) {
+        const { id } = rover.next(pack, square({x:-320,y:20},128,area), area);
+        if (!i) assert(['tiny-steps','sneaky-peek','act-cute'].includes(id));
+        if (id.startsWith('tail-')) assert(i >= count-3);
+        assert.notEqual(group(id),group(last));
+        round.push(id);
+        last=id;
+      }
+      assert.deepEqual(round.sort(),catalogFor(pack,true).slice(1).map(x=>x.id).sort());
+    }
+  }
+});
+
+test('rest is deferred during interaction and never lost, manual tricks count in the round', () => {
+  const b=square({x:-500,y:10},128,area);
+  const rover=makeRoamer(()=>0.3);
+  rover.next(full,b,area,false);
+  rover.interacted('snack');
+  for(let i=0;i<6;i++) {
+    const {id}=rover.next(full,b,area,false);
+    assert(!['snack','tail-nap','tail-wait'].includes(id));
+  }
+  assert.equal(rover.next(full,b,area,false),undefined);
+  assert.equal(rover.next(full,b,area,true).id,'tail-wait');
+  for (const [id,low,high] of [['start',6,10],['manual',12,18],['sneaky-peek',8,12],
+    ['tiny-steps',8,13],['glide',8,13],['snack',14,20],['nose-cross-step',14,20],
+    ['tantrum-roll',14,20],['tail-wait',17,24],['tail-nap',17,24]]) {
+    for (const value of [0,0.99999]) {
+      const wait=makeRoamer(()=>value).delay(id);
+      assert(wait>=low*1000 && wait<high*1000);
     }
   }
 });

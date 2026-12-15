@@ -50,9 +50,12 @@ let resizeTimer;
 let geometryBusy = false;
 let offset = { x: 0, y: 0 };
 let lastCursor;
-let lastPeek = 0;
+let lastPeek = -Infinity;
+let hover;
+let menuOpen = false;
+let restAfter = Date.now() + 60000;
 let lastScreenCursor;
-let nextRoamAt = Date.now() + roamer.delay();
+let nextRoamAt = Date.now() + roamer.delay('start');
 let nextPeekAt = Date.now() + 2000;
 let current = 'idle';
 let endsAt = null;
@@ -154,7 +157,7 @@ function chooseSize(size, persist = true) {
   win.webContents.send('pet:size', size);
   positionPet({ x: b.x + Math.round((b.width - size) / 2), y: b.y + b.height - size });
   settleSize();
-  if (persist) remember();
+  if (persist) { activity(); remember(); }
 }
 
 function remember() {
@@ -206,6 +209,7 @@ function endPointer(cancelled = false, now = Date.now()) {
   win.webContents.send('pet:resume', pausedFor);
   refreshIgnore();
   if (dragging || cancelled) {
+    activity(now);
     clearTimeout(click);
     click = null;
     if (dragging) {
@@ -228,15 +232,25 @@ function updateCursor(now) {
   if (!lastCursor || lastCursor.x !== local.x || lastCursor.y !== local.y) {
     lastCursor = local;
     win.webContents.send('pet:cursor', local);
-    const nearby = local.x > -0.15 && local.x < 1.15 && local.y > -0.1 && local.y < 1.15;
-    const cursorMoved = lastScreenCursor && (cursor.x !== lastScreenCursor.x || cursor.y !== lastScreenCursor.y);
-    if (nearby && !nearbyBefore && cursorMoved && !pressed && !click && settings.roam &&
-        current === 'idle' && !importing && now < nextRoamAt && now >= nextPeekAt && now - lastPeek > 18000) {
-      lastPeek = now;
-      play('sneaky-peek', { flip: local.x < 0.5, now, automatic: true });
-    }
-    nearbyBefore = nearby;
   }
+  const nearby = local.x > -0.15 && local.x < 1.15 && local.y > -0.1 && local.y < 1.15;
+  const cursorMoved = lastScreenCursor && (cursor.x !== lastScreenCursor.x || cursor.y !== lastScreenCursor.y);
+  const canReact = nearby && settings.roam && !pressed && !click && !menuOpen &&
+    !importing && !loading && current === 'idle' && now >= nextPeekAt && now - lastPeek >= 45000;
+  if (!canReact) hover = null;
+  else if (!nearbyBefore && cursorMoved) hover = { ...cursor, since: now, entered: now };
+  else if (hover && now - hover.entered > 2500) hover = null;
+  else if (hover && Math.hypot(cursor.x - hover.x, cursor.y - hover.y) > 5) {
+    hover = { ...cursor, since: now, entered: hover.entered };
+  }
+  // An actual approach followed by a pause, not a fly-by or a pet moving
+  // under a stationary pointer. Holding still cannot retrigger this.
+  if (hover && now - hover.since >= 650) {
+    hover = null;
+    roamer.interacted('sneaky-peek');
+    play('sneaky-peek', { flip: local.x < 0.5, now, automatic: true });
+  }
+  nearbyBefore = nearby;
   lastScreenCursor = cursor;
 }
 
@@ -247,6 +261,8 @@ function play(id, { flip = false, direction, automatic = false, now = Date.now()
   const { duration, repeatFrames } = planPlayback(id, item);
   motion = null;
   automaticAction = automatic;
+  if (id === 'sneaky-peek') lastPeek = now;
+  if (!automatic) roamer.interacted(id, direction);
   current = id;
   endsAt = duration === null ? null : now + duration;
   if (!pressed && (id === 'glide' || id === 'tiny-steps')) {
@@ -288,39 +304,41 @@ function advancePlayback(now) {
       settleSize();
       if (!smokePath) remember();
     }
-    // A pointer peek cannot keep pushing the next free action into the future.
-    if (current !== 'sneaky-peek' || !automaticAction || now >= nextRoamAt) nextRoamAt = now + roamer.delay();
-    nextPeekAt = now + 2000;
+    if (automaticAction) {
+      nextRoamAt = Math.max(nextRoamAt, now + roamer.delay(current));
+      nextPeekAt = Math.max(nextPeekAt, now + 3500);
+    } else activity(now);
     play('idle', { now });
   }
 }
 
-function activity() {
-  const now = Date.now();
-  nextRoamAt = now + roamer.delay();
-  nextPeekAt = now + 2000;
+function activity(now = Date.now(), reason = 'manual') {
+  hover = null;
+  nextRoamAt = now + roamer.delay(reason);
+  nextPeekAt = now + (reason === 'start' ? 1800 : 12000);
+  restAfter = now + 60000;
 }
 
 function setRoaming(value) {
   settings.roam = value;
   if (!value && (automaticAction || motion)) play('idle');
-  activity();
+  activity(Date.now(), 'start');
 }
 
 function behaviors(now) {
-  if (pressed || click || importing || loading || !settings.roam || !win.isVisible() ||
+  if (pressed || click || hover || menuOpen || importing || loading || !settings.roam || !win.isVisible() ||
       !activePack || current !== 'idle' || now < nextRoamAt) return;
   const bounds = currentBox();
-  const action = roamer.next(activePack.animations, bounds, screen.getDisplayMatching(bounds).workArea);
-  nextRoamAt = now + roamer.delay();
+  const action = roamer.next(activePack.animations, bounds, screen.getDisplayMatching(bounds).workArea, now >= restAfter);
+  nextRoamAt = action ? now : Math.max(restAfter, now + 1000);
   if (action) play(action.id, { ...action, now });
 }
 
 function playFromMenu(action) {
   clearTimeout(click);
   click = null;
-  activity();
   showPet();
+  activity();
   play(action.id, action);
 }
 
@@ -358,10 +376,25 @@ function menuItems() {
   ];
 }
 
+function desktopMenu() {
+  const menu = Menu.buildFromTemplate(menuItems());
+  menu.on('menu-will-show', () => {
+    menuOpen = true;
+    hover = null;
+    clearTimeout(click);
+    click = null;
+  });
+  menu.on('menu-will-close', () => {
+    menuOpen = false;
+    if (desktopReady() && nextRoamAt <= Date.now()) activity();
+  });
+  return menu;
+}
+
 function popup() {
   if (!desktopReady()) return;
   activity();
-  Menu.buildFromTemplate(menuItems()).popup({ window: win });
+  desktopMenu().popup({ window: win });
 }
 
 function sendPack(pack) {
@@ -767,7 +800,7 @@ async function launch() {
   trace('tray created');
   tray.setToolTip(app.getName());
   const refreshTray = () => {
-    if (desktopReady() && tray) tray.setContextMenu(Menu.buildFromTemplate(menuItems()));
+    if (desktopReady() && tray) tray.setContextMenu(desktopMenu());
   };
   tray.on('click', () => {
     if (!desktopReady()) return;
@@ -778,7 +811,7 @@ async function launch() {
     }
   });
   tray.on('right-click', refreshTray);
-  win.on('show', () => { activity(); settleSize(); refreshTray(); });
+  win.on('show', () => { activity(Date.now(), 'start'); settleSize(); refreshTray(); });
   win.on('hide', () => {
     endPointer(true);
     if (desktopReady() && activePack) play('idle');
