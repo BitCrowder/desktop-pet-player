@@ -59,7 +59,16 @@ function tick() {
   requestAnimationFrame(tick);
 }
 
-window.pet.on('pack', async ({ animations, token }) => {
+function sizeCanvas(side) {
+  if ([128, 176, 224].includes(side)) {
+    canvas.style.setProperty('--side', side + 'px');
+    checkCursor();
+  }
+}
+
+window.pet.on('size', sizeCanvas);
+window.pet.on('pack', async ({ animations, token, size }) => {
+  sizeCanvas(size);
   const current = ++loadId;
   try {
     const entries = await Promise.all(Object.entries(animations).map(async ([id, item]) => {
@@ -111,7 +120,7 @@ canvas.addEventListener('contextmenu', event => {
 window.pet.on('sample', ({ now, token }) => {
   paintAt(now);
   const [id, frame] = lastDraw.split(':');
-  window.pet.send('sampled', { token, id, frame: Number(frame),
+  window.pet.send('sampled', { token, id, frame: Number(frame), cssWidth: canvas.offsetWidth, cssHeight: canvas.offsetHeight, flip: lastDraw.endsWith(':true'),
     aspectRatioPreserved: artAspectRatioPreserved, square: canvas.width === canvas.height && canvas.offsetWidth === canvas.offsetHeight });
 });
 

@@ -183,12 +183,13 @@ try {
     assert.deepEqual(await readFile(path.join(installedPack, file)), await readFile(path.join(sourcePack, file)),
       `The installed animation ${file} does not match the selected asset pack.`);
   }
-  async function launchInstalled(label) {
+  async function launchInstalled(label, scale) {
     const resultFile = path.join(fixtures, label + '.json');
     const chromiumLog = path.join(fixtures, label + '-chromium.log');
     try {
       console.log('Launching the installed Windows x64 app with the verified animation pack.');
       const smokeArgs = [`--smoke-file=${resultFile}`, '--enable-logging=file', `--log-file=${chromiumLog}`];
+      if (scale) smokeArgs.push('--force-device-scale-factor=' + scale);
       if (prior) smokeArgs.push(`--smoke-profile=${profile}`);
       await run(installedExe, smokeArgs);
     } catch (error) {
@@ -216,7 +217,8 @@ try {
     'The installed renderer did not load all animations.');
   const requiredChecks = ['offline-pack-decode', 'alpha-in-every-frame', 'distinct-animation-frames',
     'all-menu-actions', 'window-show-hide', 'fixed-aspect-and-canvas', 'motion-lands-before-idle',
-    'all-actions-return-to-idle', 'run-cycle-completes', 'roaming-toggle', 'tray-quit-stops-callbacks', 'drag-keeps-pose-and-size'];
+    'all-actions-return-to-idle', 'run-cycle-completes', 'roaming-toggle', 'tray-quit-stops-callbacks', 'drag-keeps-pose-and-size',
+    'fixed-size-all-motion-ticks', 'both-walk-directions', 'all-roaming-actions'];
   for (const check of requiredChecks) {
     assert.ok(result.checks.includes(check), `The installed renderer did not confirm ${check}.`);
   }
@@ -253,6 +255,14 @@ try {
     await prior.assertPackPreserved();
   }
 
+  const scaleChecks = [];
+  for (const scale of [1.25, 1.5, 2]) {
+    const check = await launchInstalled('scale-' + scale, scale);
+    assert.equal(check.ok, true);
+    assert.ok(check.checks.includes('fixed-size-all-motion-ticks'));
+    scaleChecks.push({ requestedScale: scale, reportedScale: check.displayScale, pack: check.pack, checks: check.checks });
+  }
+  console.log('Windows movement checks', JSON.stringify(scaleChecks));
   // Run a copy so the uninstaller can remove its original executable synchronously.
   const testUninstaller = path.join(fixtures, 'Uninstall.exe');
   await copyFile(uninstaller, testUninstaller);
@@ -262,7 +272,7 @@ try {
   for (const { filename, target } of await installedShortcuts()) {
     assert.equal(target, null, `The uninstaller left shortcut ${filename} behind.`);
   }
-  const evidence = { installer: filename, sha256: expectedHash, windowsRelease: release(), architecture: process.arch,
+  const evidence = { scaleChecks, installer: filename, sha256: expectedHash, windowsRelease: release(), architecture: process.arch,
     desktopAndStartMenuShortcutsVerified: true, appProcessExitedNormally: true,
     ...(prior && { upgradedFrom: previousVersion, existingSettingsAndPackPreserved: true,
       bundledEditionActivationTestedWithPublicFixture: true, bundledUpgrade }), result };

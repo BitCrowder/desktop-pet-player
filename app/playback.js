@@ -7,7 +7,7 @@ function fitFrame(width, height, canvasWidth, canvasHeight) {
 
 function planPlayback(id, item) {
   const cycle = item.frameDurationsMs.reduce((sum, delay) => sum + delay, 0);
-  const loop = (id === 'idle' || id === 'tail-nap') && item.loop;
+  const loop = id === 'idle';
   if (id === 'tiny-steps') {
     const cycles = Math.max(3, Math.ceil(1900 / cycle));
     return { duration: cycle * cycles, repeatFrames: true };

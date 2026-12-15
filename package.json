@@ -1,6 +1,6 @@
 {
   "name": "desktop-pet-player",
-  "version": "1.2.0",
+  "version": "1.2.8",
   "private": true,
   "description": "A local desktop companion with selectable animation packs",
   "main": "app/main.cjs",

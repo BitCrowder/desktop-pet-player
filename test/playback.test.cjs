@@ -27,3 +27,69 @@ test('a glide stays on its final frame until the window lands', () => {
   assert.deepEqual(planPlayback('glide', item), { duration: 3000, repeatFrames: false });
   assert.equal(animationFrame(item, 3500, false), 11);
 });
+
+const { makeRoamer, catalogFor, planTravel } = require('../app/roaming.cjs');
+const { place, square, canvasPoint } = require('../app/geometry.cjs');
+const area = { x: -1920, y: -200, width: 1920, height: 1040 };
+const full = Object.fromEntries(['idle','tiny-steps','act-cute','glide','tail-nap','tail-wait','sneaky-peek','snack','nose-cross-step','tantrum-roll'].map(k => [k, {}]));
+
+test('the menu exposes both directions and only the full nap with a legacy fallback', () => {
+  const all = catalogFor(full, true);
+  assert.deepEqual(all.filter(a => a.direction).map(a => a.direction), [-1,1]);
+  assert.deepEqual(all.filter(a => a.id.startsWith('tail-')).map(a => a.id), ['tail-wait']);
+  assert.equal(catalogFor({ 'tail-nap': {} }, false)[0].id, 'tail-nap');
+  for (const id of ['tail-nap','tail-wait','snack','nose-cross-step']) {
+    assert.deepEqual(planPlayback(id, {loop:true,frameDurationsMs:[80,90,100]}), {duration:270,repeatFrames:false});
+  }
+});
+
+test('each shuffle covers all available actions, including both walks, even with constant RNG', () => {
+  const key = a => a.id + (a.direction ?? '');
+  const expected = ['tiny-steps-1','tiny-steps1','act-cute','glide','snack','tantrum-roll','nose-cross-step','tail-wait','sneaky-peek'].sort();
+  for (const value of [0, 0.5, 0.999]) {
+    const roamer = makeRoamer(() => value);
+    const start = square({ x: -183, y: 0 }, 176, area);
+    for (let i=0;i<30;i++) {
+      const run = Array.from({ length:expected.length }, () => key(roamer.next(full, start, area)));
+      assert.deepEqual(run.sort(), expected);
+    }
+    assert.ok(roamer.delay() >= 4500 && roamer.delay() < 9000);
+    roamer.next(full,start,area);
+    assert.equal(roamer.next({ idle:{}, 'tail-nap':{} },start,area).id,'tail-nap');
+  }
+});
+
+test('opposite travel and glides stay inside a non-primary work area', () => {
+  for (const size of [128,176,224]) {
+    const bounds = square({ x:-900, y:40 },size,area);
+    for (const direction of [-1,1]) {
+      const t = planTravel({ id:'tiny-steps', bounds, area, direction, facing:'right' });
+      assert.equal(t.endX,bounds.x + 94 * direction);
+      assert.equal(t.endY,bounds.y);
+      assert.equal(t.flip,direction === -1);
+    }
+    for (const x of [-1920,-1200,-size]) for (const y of [-200,200,840-size]) {
+      const b = square({x,y},size,area);
+      for (const value of [0,0.95]) {
+        const t = planTravel({ id:'glide', automatic:true,bounds:b, area }, () => value);
+        assert.ok(t.endX >= area.x && t.endX + size <= 0 && t.endY >= area.y && t.endY+size <=840);
+        assert.notEqual(t.endY,y);
+        assert.equal(t.flip,false);
+      }
+    }
+  }
+});
+
+test('move calls never recycle a rounded or stretched OS window size', () => {
+  for (const size of [128,176,224]) {
+    let last = { x:-1800,y:0,width:size,height:size };
+    const win = {
+      getBounds: () => ({ ...last,width:last.width+2,height:last.height-1 }),
+      setBounds(b) { assert.equal(b.width,size); assert.equal(b.height,size); last=b; },
+    };
+    for(let i=0;i<500;i++) place(win,{x:-1800+i,y:150},size,area);
+    assert.deepEqual(last,{x:-1301,y:150,width:size,height:size});
+    const bigger={x:50,y:10,width:size+40,height:size+20};
+    assert.deepEqual(canvasPoint({x:70,y:20},bigger,size),{x:0,y:0});
+  }
+});

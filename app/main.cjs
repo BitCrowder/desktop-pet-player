@@ -27,18 +27,9 @@ app.setPath('userData', profile);
 if (process.platform === 'win32') app.setAppUserModelId(localBrand ? 'BitCrowder.MomongaDesktopPet' : 'BitCrowder.DesktopPetPlayer');
 if (process.platform === 'darwin') app.dock?.hide();
 
-const actions = {
-  idle: '待机眨眼',
-  'act-cute': '捧脸装可爱',
-  glide: '滑翔',
-  'tail-nap': '睡觉',
-  snack: '喂点心',
-  'tantrum-roll': '耍赖打滚',
-  'sneaky-peek': '探头偷看',
-  'tiny-steps': '散步',
-  'tail-wait': '抱尾巴等你',
-  'nose-cross-step': '捂鼻跨步',
-};
+const { catalogFor, makeRoamer, planTravel } = require('./roaming.cjs');
+const { square, place, canvasPoint } = require('./geometry.cjs');
+const roamer = makeRoamer();
 const sizes = [128, 176, 224];
 const defaults = { size: 176, top: true, roam: true };
 let settings = { ...defaults };
@@ -54,11 +45,13 @@ let pressed;
 let click;
 let hit = false;
 let ignoring = true;
-let lastInput = Date.now();
+let automaticAction = false;
+let resizeTimer;
+let geometryBusy = false;
 let lastCursor;
 let lastPeek = 0;
 let lastScreenCursor;
-let nextRoamAt = Date.now() + 30000;
+let nextRoamAt = Date.now() + roamer.delay();
 let nextPeekAt = Date.now() + 2000;
 let current = 'idle';
 let endsAt = null;
@@ -81,6 +74,8 @@ function stopDesktop() {
   if (stopping) return;
   stopping = true;
   clearInterval(desktopTimer);
+  clearTimeout(resizeTimer);
+  resizeTimer = null;
   clearTimeout(click);
   desktopTimer = click = pressed = motion = null;
   if (constrainDisplay) {
@@ -113,20 +108,51 @@ function save() {
   return writeQueue;
 }
 
-function clamp(bounds, area = screen.getDisplayMatching(bounds).workArea) {
-  const maxX = Math.max(area.x, area.x + area.width - bounds.width);
-  const maxY = Math.max(area.y, area.y + area.height - bounds.height);
-  return { x: Math.round(Math.max(area.x, Math.min(maxX, bounds.x))),
-    y: Math.round(Math.max(area.y, Math.min(maxY, bounds.y))) };
+function currentBox() {
+  const { x, y } = win.getBounds();
+  return { x, y, width: settings.size, height: settings.size };
+}
+
+function positionPet(position, area = screen.getDisplayMatching({ ...position, width: settings.size, height: settings.size }).workArea) {
+  if (!desktopReady() || geometryBusy) return;
+  geometryBusy = true;
+  try {
+    place(win, position, settings.size, area);
+  } finally {
+    geometryBusy = false;
+  }
+}
+
+// Correct delayed size changes (e.g. a DPI notification arriving after a
+// drag). Coalesce the native messages, and never overwrite a newer choice.
+function settleSize() {
+  if (!desktopReady() || resizeTimer) return;
+  const b = win.getBounds();
+  if (b.width === settings.size && b.height === settings.size) return;
+  resizeTimer = setTimeout(() => {
+    if (desktopReady()) positionPet(currentBox());
+    resizeTimer = null;
+  }, 32);
 }
 
 function placeDefault() {
   const near = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
-  win.setBounds({ width: settings.size, height: settings.size,
-    x: near.x + near.width - settings.size - 20, y: near.y + near.height - settings.size - 14 });
+  positionPet({ x: near.x + near.width - settings.size - 20, y: near.y + near.height - settings.size - 14 }, near);
+}
+
+function chooseSize(size, persist = true) {
+  if (!desktopReady() || !sizes.includes(size)) return;
+  if (motion) play('idle');
+  const b = currentBox();
+  settings.size = size;
+  win.webContents.send('pet:size', size);
+  positionPet({ x: b.x + Math.round((b.width - size) / 2), y: b.y + b.height - size });
+  settleSize();
+  if (persist) remember();
 }
 
 function remember() {
+  if (!desktopReady()) return;
   const { x, y } = win.getBounds();
   settings.position = { x, y };
   void save().catch(console.error);
@@ -158,17 +184,7 @@ function movePointer(cursor) {
   const dy = cursor.y - pressed.cursor.y;
   if (Math.hypot(dx, dy) >= 5) pressed.dragging = true;
   if (!pressed.dragging) return;
-  const width = settings.size;
-  const height = settings.size;
-  const area = screen.getDisplayNearestPoint(cursor).workArea;
-  const position = clamp({ width, height, x: pressed.x + dx, y: pressed.y + dy }, area);
-  const bounds = win.getBounds();
-  if (position.x !== bounds.x || position.y !== bounds.y) win.setPosition(position.x, position.y);
-  // A DPI transition can resize the native window during a move.
-  const moved = win.getBounds();
-  if (moved.width !== width || moved.height !== height) {
-    win.setBounds({ ...position, width, height });
-  }
+  positionPet({ x: pressed.x + dx, y: pressed.y + dy }, screen.getDisplayNearestPoint(cursor).workArea);
 }
 
 function scheduleClick() {
@@ -186,7 +202,11 @@ function endPointer(cancelled = false, now = Date.now()) {
   if (dragging || cancelled) {
     clearTimeout(click);
     click = null;
-    if (dragging && !smokePath) remember();
+    if (dragging) {
+      positionPet(currentBox());
+      settleSize();
+      if (!smokePath) remember();
+    }
     return;
   }
   if (secondClick) play('tantrum-roll');
@@ -198,40 +218,39 @@ function updateCursor(now) {
   const cursor = screen.getCursorScreenPoint();
   if (pressed) movePointer(cursor);
   const bounds = win.getBounds();
-  const local = { x: (cursor.x - bounds.x) / bounds.width, y: (cursor.y - bounds.y) / bounds.height };
+  const local = canvasPoint(cursor, bounds, settings.size);
   if (!lastCursor || lastCursor.x !== local.x || lastCursor.y !== local.y) {
     lastCursor = local;
     win.webContents.send('pet:cursor', local);
     const nearby = local.x > -0.15 && local.x < 1.15 && local.y > -0.1 && local.y < 1.15;
     const cursorMoved = lastScreenCursor && (cursor.x !== lastScreenCursor.x || cursor.y !== lastScreenCursor.y);
     if (nearby && !nearbyBefore && cursorMoved && !pressed && !click && settings.roam &&
-        current === 'idle' && now >= nextPeekAt && now - lastPeek > 18000) {
+        current === 'idle' && !importing && now < nextRoamAt && now >= nextPeekAt && now - lastPeek > 18000) {
       lastPeek = now;
-      play('sneaky-peek', { flip: local.x < 0.5, now });
+      play('sneaky-peek', { flip: local.x < 0.5, now, automatic: true });
     }
     nearbyBefore = nearby;
   }
   lastScreenCursor = cursor;
 }
 
-function play(id, { flip = false, now = Date.now() } = {}) {
+function play(id, { flip = false, direction, automatic = false, now = Date.now() } = {}) {
   const item = activePack?.animations[id];
   if (!desktopReady() || !item) return;
+  settleSize();
   const { duration, repeatFrames } = planPlayback(id, item);
   motion = null;
+  automaticAction = automatic;
   current = id;
   endsAt = duration === null ? null : now + duration;
   if (!pressed && (id === 'glide' || id === 'tiny-steps')) {
-    const bounds = win.getBounds();
-    const area = screen.getDisplayMatching(bounds).workArea;
-    const availableLeft = Math.max(0, bounds.x - area.x);
-    const availableRight = Math.max(0, area.x + area.width - bounds.x - bounds.width);
-    const sign = availableRight >= availableLeft ? 1 : -1;
-    const distance = id === 'glide' ? 126 : 94;
-    const facing = item.facing ?? (id === 'tiny-steps' ? 'left' : 'front');
-    flip = facing !== 'front' && (facing === 'left' ? sign > 0 : sign < 0);
-    motion = { id, bounds, area, endX: bounds.x + sign * Math.min(distance, Math.max(availableLeft, availableRight)),
-      start: now, duration };
+    const box = currentBox();
+    const area = screen.getDisplayMatching(box).workArea;
+    const bounds = square(box, settings.size, area);
+    positionPet(bounds, area);
+    const travel = planTravel({ id, direction, automatic, facing: item.facing, bounds, area });
+    flip = travel.flip;
+    motion = { id, bounds, area, endX: travel.endX, endY: travel.endY, start: now, duration };
   }
   win.webContents.send('pet:animate', { id, flip, repeatFrames, duration, startedAt: now });
 }
@@ -239,7 +258,7 @@ function play(id, { flip = false, now = Date.now() } = {}) {
 function advancePlayback(now) {
   if (pressed) return;
   if (motion) {
-    const { id, bounds, area, endX, start, duration } = motion;
+    const { id, bounds, area, endX, endY, start, duration } = motion;
     let progress = Math.min(1, Math.max(0, (now - start) / duration));
     if (id === 'glide') {
       // The sprite already rises and lands on its own ground line. A native
@@ -252,37 +271,51 @@ function advancePlayback(now) {
       }
       progress = progress * progress * (3 - 2 * progress);
     }
-    const b = win.getBounds();
-    const next = clamp({ ...b, x: bounds.x + (endX - bounds.x) * progress, y: bounds.y }, area);
-    if (next.x !== b.x || next.y !== b.y) win.setPosition(next.x, next.y);
+    positionPet({
+      x: bounds.x + (endX - bounds.x) * progress,
+      y: bounds.y + (endY - bounds.y) * progress,
+    }, area);
   }
   if (endsAt !== null && now >= endsAt) {
-    if (motion && !smokePath) remember();
-    nextRoamAt = now + 30000;
+    if (motion) {
+      positionPet({ x: motion.endX, y: motion.endY }, motion.area);
+      settleSize();
+      if (!smokePath) remember();
+    }
+    // A pointer peek cannot keep pushing the next free action into the future.
+    if (current !== 'sneaky-peek' || !automaticAction || now >= nextRoamAt) nextRoamAt = now + roamer.delay();
     nextPeekAt = now + 2000;
     play('idle', { now });
   }
 }
 
 function activity() {
-  lastInput = Date.now();
-  nextRoamAt = lastInput + 30000;
-  nextPeekAt = lastInput + 2000;
+  const now = Date.now();
+  nextRoamAt = now + roamer.delay();
+  nextPeekAt = now + 2000;
 }
 
 function setRoaming(value) {
   settings.roam = value;
-  if (!value && ['tiny-steps', 'tail-nap', 'sneaky-peek'].includes(current)) play('idle');
+  if (!value && (automaticAction || motion)) play('idle');
   activity();
 }
 
 function behaviors(now) {
-  if (pressed || click || importing || !settings.roam || !win.isVisible() || current !== 'idle') return;
-  if (now - lastInput > 90000) play('tail-nap', { now });
-  else if (now >= nextRoamAt) {
-    nextRoamAt = now + 30000;
-    play('tiny-steps', { now });
-  }
+  if (pressed || click || importing || loading || !settings.roam || !win.isVisible() ||
+      !activePack || current !== 'idle' || now < nextRoamAt) return;
+  const bounds = currentBox();
+  const action = roamer.next(activePack.animations, bounds, screen.getDisplayMatching(bounds).workArea);
+  nextRoamAt = now + roamer.delay();
+  if (action) play(action.id, { ...action, now });
+}
+
+function playFromMenu(action) {
+  clearTimeout(click);
+  click = null;
+  activity();
+  showPet();
+  play(action.id, action);
 }
 
 function showPet() {
@@ -292,8 +325,8 @@ function showPet() {
 function menuItems() {
   return [
     { label: win.isVisible() ? '隐藏桌宠' : '显示桌宠', click: () => win.isVisible() ? win.hide() : showPet() },
-    { label: '播放动作', submenu: Object.entries(actions).filter(([id]) => activePack?.animations[id]).map(([id, label]) =>
-      ({ label, click: () => { activity(); showPet(); play(id); } })) },
+    { label: '播放动作', submenu: catalogFor(activePack?.animations, momongaEdition || localBrand)
+      .map(action => ({ label: action.label, click: () => playFromMenu(action) })) },
     { type: 'separator' },
     { label: '总在最前', type: 'checkbox', checked: settings.top, click: item => {
       settings.top = item.checked;
@@ -306,15 +339,7 @@ function menuItems() {
     } },
     { label: '大小', submenu: sizes.map((size, index) => ({
       label: ['小', '中', '大'][index], type: 'radio', checked: settings.size === size,
-      click: () => {
-        if (motion) play('idle');
-        const b = win.getBounds();
-        const next = { ...b, y: b.y + b.height - size, x: b.x + Math.round((b.width - size) / 2),
-          width: size, height: size };
-        win.setBounds({ ...next, ...clamp(next) });
-        settings.size = size;
-        remember();
-      },
+      click: () => chooseSize(size),
     })) },
     { label: '复位到屏幕右下角', click: () => { motion = null; play('idle'); placeDefault(); remember(); showPet(); } },
     { label: '导入角色包…', click: () => { void importPack(); } },
@@ -344,7 +369,7 @@ function sendPack(pack) {
       if (error) reject(Error(error));
       else resolve();
     } };
-    win.webContents.send('pet:pack', { ...pack, token });
+    win.webContents.send('pet:pack', { ...pack, token, size: settings.size });
   });
 }
 
@@ -454,19 +479,63 @@ function sample(now) {
 }
 
 async function checkPlayback() {
-  const originalBounds = win.getBounds();
+  const originalBounds = currentBox();
   const start = Date.now();
   if (!win.isVisible()) throw Error('悬浮窗未正常显示');
   setRoaming(false);
-  behaviors(start + 30001);
-  if ((await sample(start)).id !== 'idle') throw Error('关闭自由活动后仍自动散步');
+  behaviors(start + 120000);
+  if ((await sample(start)).id !== 'idle') throw Error('关闭自由活动后仍在自动播放');
   setRoaming(true);
-  const scheduled = nextRoamAt;
-  behaviors(scheduled);
-  if ((await sample(scheduled)).id !== 'tiny-steps') throw Error('自由活动未播放散步');
+  const choices = catalogFor(activePack.animations, true).filter(a => a.id !== 'idle');
+  const seen = new Map();
+  for (let i = 0; i < choices.length; ++i) {
+    const scheduled = nextRoamAt;
+    behaviors(scheduled);
+    const chosen = (await sample(scheduled)).id;
+    if (chosen === 'idle' || !endsAt) throw Error('自由活动未播放或无结束时间');
+    seen.set(chosen, (seen.get(chosen) || 0) + 1);
+    advancePlayback(endsAt);
+    if (current !== 'idle') throw Error('自动动作结束后未恢复待机');
+  }
+  for (const { id } of choices) {
+    if (seen.get(id) !== choices.filter(a => a.id === id).length) throw Error('自由活动遗漏动作 ' + id);
+  }
+  behaviors(nextRoamAt);
   setRoaming(false);
-  if ((await sample(Date.now())).id !== 'idle') throw Error('关闭自由活动后未恢复待机');
-
+  if ((await sample(Date.now())).id !== 'idle' || motion) throw Error('关闭自由活动后未恢复待机');
+  positionPet(originalBounds);
+  function assertSize(size, label) {
+    const b = win.getBounds();
+    if (b.width !== size || b.height !== size) throw Error(label + ' 原生尺寸异常 ' + JSON.stringify(b) + ' 预期 ' + size);
+  }
+  for (const side of sizes) {
+    chooseSize(side, false);
+    const area = screen.getDisplayMatching(currentBox()).workArea;
+    positionPet({ x: area.x + Math.round((area.width - side) / 2), y: area.y + 20 }, area);
+    await delay(50);
+    for (const action of choices.filter(a => a.direction || a.id === 'glide')) {
+      const entry = menuItems().find(item => item.label === '播放动作').submenu.find(a => a.label === action.label);
+      entry.click();
+      const { start: t0, endX, endY, bounds } = motion;
+      const t1 = endsAt;
+      const first = await sample(t0);
+      if (action.direction && Math.sign(endX - bounds.x) !== action.direction) throw Error('菜单方向错误');
+      if (first.id !== action.id || first.cssWidth !== side || first.cssHeight !== side || !first.square) throw Error('画布异常 ' + JSON.stringify(first));
+      for (let t = t0; t < t1; t += 25) {
+        advancePlayback(t);
+        assertSize(side, action.label);
+      }
+      advancePlayback(t1);
+      await delay(45);
+      const landed = await sample(t1 + 45);
+      const b = win.getBounds();
+      assertSize(side, action.label + '结束');
+      if (landed.id !== 'idle' || landed.cssWidth !== side || landed.cssHeight !== side ||
+          Math.abs(b.x - endX) > 1 || Math.abs(b.y - endY) > 1) throw Error('移动终点异常 ' + JSON.stringify({ b, endX, endY, landed }));
+    }
+  }
+  chooseSize(originalBounds.width, false);
+  positionPet(originalBounds);
   for (const id of Object.keys(activePack.animations)) {
     play(id, { now: start });
     const initial = await sample(start);
@@ -483,7 +552,7 @@ async function checkPlayback() {
     } else play('idle', { now: start });
     const { width, height, x, y } = win.getBounds();
     if (width !== originalBounds.width || height !== originalBounds.height || width !== height) throw Error('动作改变了窗口尺寸');
-    if (travel && (x !== Math.round(travel.endX) || y !== travel.bounds.y)) throw Error(`移动未在原高度完成：${id}`);
+    if (travel && (Math.abs(x - travel.endX) > 1 || Math.abs(y - travel.endY) > 1)) throw Error(`移动未在原高度完成：${id}`);
   }
 
   play('glide');
@@ -522,7 +591,8 @@ async function finishSmoke(error, hashes = {}) {
       await checkPlayback();
       checks.push('offline-pack-decode', 'alpha-in-every-frame', 'distinct-animation-frames',
         'all-menu-actions', 'window-show-hide', 'fixed-aspect-and-canvas', 'motion-lands-before-idle',
-        'all-actions-return-to-idle', 'run-cycle-completes', 'roaming-toggle', 'drag-keeps-pose-and-size');
+        'all-actions-return-to-idle', 'run-cycle-completes', 'roaming-toggle', 'drag-keeps-pose-and-size',
+        'fixed-size-all-motion-ticks', 'both-walk-directions', 'all-roaming-actions');
     }
   } catch (failure) {
     error = failure.message;
@@ -530,6 +600,7 @@ async function finishSmoke(error, hashes = {}) {
   settings.position = originalPosition;
   settings.roam = originalRoaming;
   smokeResult = { ok: !error, error, pack: momongaEdition ? 'momonga' : localBrand ? 'local' : 'demo',
+    displayScale: desktopReady() ? screen.getDisplayMatching(currentBox()).scaleFactor : null,
     customPack: activeCustomPack, previousCustomPack: settings.previousCustomPack ?? null, size: desktopReady() ? win.getBounds().width : null,
     animations: Object.keys(hashes), checks };
   if (error) {
@@ -564,7 +635,8 @@ async function launch() {
   trace('create window');
   win = new BrowserWindow({
     width: settings.size, height: settings.size, show: false, transparent: true,
-    frame: false, hasShadow: false, resizable: false, movable: false,
+    frame: false, hasShadow: false, thickFrame: false, resizable: false, movable: false,
+    maximizable: false, fullscreenable: false,
     focusable: false, skipTaskbar: true, alwaysOnTop: settings.top,
     backgroundColor: '#00000000',
     webPreferences: {
@@ -580,10 +652,10 @@ async function launch() {
   win.webContents.on('will-navigate', event => event.preventDefault());
   session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   win.setIgnoreMouseEvents(true, { forward: true });
+  win.on('resize', settleSize);
   placeDefault();
   if (Number.isFinite(settings.position?.x) && Number.isFinite(settings.position?.y)) {
-    const b = { ...win.getBounds(), ...settings.position };
-    win.setBounds({ ...b, ...clamp(b) });
+    positionPet(settings.position);
   }
 
   bind('loaded', ({ token, error }) => { if (loading?.token === token) loading.done(error); });
@@ -611,6 +683,10 @@ async function launch() {
   trace('load window');
   win.webContents.on('render-process-gone', (_event, details) => trace('renderer gone ' + details.reason));
   await win.loadFile(path.join(__dirname, 'index.html'));
+  if (!desktopReady()) return;
+  win.webContents.setZoomFactor(1);
+  await win.webContents.setVisualZoomLevelLimits(1, 1);
+  if (!desktopReady()) return;
   trace('window loaded');
   if (momongaEdition && settings.bundledMomongaActivated !== true) {
     try {
@@ -655,9 +731,10 @@ async function launch() {
     }
   });
   tray.on('right-click', refreshTray);
-  win.on('show', refreshTray);
+  win.on('show', () => { activity(); settleSize(); refreshTray(); });
   win.on('hide', () => {
     endPointer(true);
+    if (desktopReady() && activePack) play('idle');
     clearTimeout(click);
     click = null;
     refreshTray();
@@ -672,8 +749,8 @@ async function launch() {
       return;
     }
     if (motion) play('idle');
-    const b = { ...win.getBounds(), width: settings.size, height: settings.size };
-    win.setBounds({ ...b, ...clamp(b) });
+    positionPet(currentBox());
+    settleSize();
     remember();
   };
   screen.on('display-removed', constrainDisplay);
